@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Signal Desk: stock buy / sell analysis</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <script src="vendor/lightweight-charts.standalone.production.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Signal Desk home">Signal&nbsp;Desk</a>
+    <form id="search-form" class="search" autocomplete="off" role="search">
+      <div class="search-box">
+        <input id="q" type="search" placeholder="Company or ticker: Reliance, TCS.NS, Apple…"
+               aria-label="Company name or ticker" role="combobox" aria-autocomplete="list"
+               aria-expanded="false" aria-controls="suggest">
+        <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Trading horizon">
+        <button type="button" role="radio" data-h="short" aria-checked="false">Short<span> · 5d</span></button>
+        <button type="button" role="radio" data-h="swing" aria-checked="true">Swing<span> · 10d</span></button>
+        <button type="button" role="radio" data-h="position" aria-checked="false">Positional<span> · 30d</span></button>
+      </div>
+      <button id="go" class="btn-primary" type="submit">Analyze</button>
+    </form>
+    <button id="theme" class="icon-btn" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">◐</button>
+  </header>
+  <nav class="nav" id="nav" aria-label="Sections">
+    <a href="#/" data-view="analyze">Analyze</a>
+    <a href="#/scan" data-view="scan">Scanner</a>
+    <a href="#/portfolio" data-view="portfolio">Portfolio</a>
+    <a href="#/journal" data-view="journal">Journal</a>
+    <a href="#/alerts" data-view="alerts">Alerts</a>
+  </nav>
+
+  <main id="main">
+    <section id="view" hidden></section>
+    <div id="analyze-view">
+    <section id="empty" class="empty">
+      <h1>Should you buy, sell or wait?</h1>
+      <p>Type a company name. The engine scans <span id="sig-count">40</span> trading signals: trend, momentum,
+        chart and candlestick patterns, volume, NSE delivery, volatility and the weekly trend. It weights each one by how well it has worked on
+        that stock, then gives you a verdict, an entry zone, a stop-loss and targets.</p>
+      <div class="chips" id="examples"></div>
+    </section>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+
+    <section id="result" hidden>
+      <div class="grid top">
+        <article class="card verdict-card" id="verdict"></article>
+        <article class="card plan-card" id="plan"></article>
+      </div>
+
+      <article class="card chart-card">
+        <div class="card-head">
+          <h2>Price, patterns &amp; levels</h2>
+          <div class="toggles" id="chart-toggles">
+            <label><input type="checkbox" data-t="ma" checked> Averages</label>
+            <label><input type="checkbox" data-t="levels" checked> Support / resistance</label>
+            <label><input type="checkbox" data-t="plan" checked> Plan lines</label>
+            <label><input type="checkbox" data-t="markers" checked> Patterns</label>
+            <button type="button" class="link-btn" id="price-table-btn" aria-expanded="false">Table view</button>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <div id="price-legend" class="legend"></div>
+          <div id="price-chart" class="price-chart"></div>
+        </div>
+        <div class="chart-wrap rsi-wrap">
+          <div id="rsi-legend" class="legend"></div>
+          <div id="rsi-chart" class="rsi-chart"></div>
+        </div>
+        <div id="price-table" class="table-scroll" hidden></div>
+      </article>
+
+      <div class="grid two">
+        <article class="card" id="breakdown"></article>
+        <article class="card" id="patterns"></article>
+      </div>
+
+      <article class="card" id="signals"></article>
+
+      <div class="grid two">
+        <article class="card" id="validation"></article>
+        <article class="card" id="news"></article>
+      </div>
+    </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <p id="disclaimer">Educational tool, not financial advice. Signals are probabilistic and often wrong.
+      Always use a stop-loss and size positions so a loss is affordable.</p>
+    <p class="muted">Market data: Angel One SmartAPI when configured, otherwise Yahoo Finance (may be delayed).
+      Delivery data and filings: NSE public archives. Charts: TradingView Lightweight Charts.</p>
+  </footer>
+</body>
+</html>

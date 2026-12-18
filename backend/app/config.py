@@ -1,0 +1,90 @@
+"""Runtime settings. Every value can be overridden with an environment variable,
+or with a line in the project's `.env` file (see `.env.example`)."""
+import os
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CACHE_DIR = PROJECT_ROOT / "backend" / ".cache"
+
+
+def _load_env_file(path: Path) -> None:
+    """Read KEY=VALUE lines into os.environ. Real environment variables win."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_env_file(PROJECT_ROOT / ".env")
+
+# Trading horizons. `days` is the forward window every backtest, hit rate and ML
+# label is measured over; `atr_mult` scales stop-loss distance to that horizon.
+HORIZONS = {
+    "short": {"days": 5, "label": "Short-term (about 1 week)", "atr_mult": 1.5},
+    "swing": {"days": 10, "label": "Swing (about 2 weeks)", "atr_mult": 2.0},
+    "position": {"days": 30, "label": "Positional (about 6 weeks)", "atr_mult": 3.0},
+}
+DEFAULT_HORIZON = "swing"
+
+# How much daily history to download. More history = more backtest samples.
+HISTORY_PERIOD = os.getenv("HISTORY_PERIOD", "5y")
+MIN_BARS = 260  # need at least ~1 year for SMA200 and pattern detection
+
+CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "900"))
+
+# Price source. "auto": Angel One SmartAPI for NSE/BSE symbols and Indian indices
+# when the four ANGEL_* values are set, Yahoo Finance for everything else and as
+# the fallback. "yahoo": always Yahoo Finance.
+MARKET_DATA_PROVIDER = os.getenv("MARKET_DATA_PROVIDER", "auto").strip().lower()
+ANGEL_API_KEY = os.getenv("ANGEL_API_KEY", "").strip()
+ANGEL_CLIENT_CODE = os.getenv("ANGEL_CLIENT_CODE", "").strip()
+ANGEL_MPIN = os.getenv("ANGEL_MPIN", "").strip()
+ANGEL_TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "").strip()
+# Warn when the primary source's last close differs from Yahoo's by more than this.
+CROSS_CHECK_TOLERANCE = float(os.getenv("CROSS_CHECK_TOLERANCE", "0.01"))
+
+# Your own data (watchlist, holdings, journal, alerts, scan results). Git-ignored.
+USERDATA_DIR = Path(os.getenv("USERDATA_DIR", str(PROJECT_ROOT / "userdata")))
+
+# Scanner and the daily after-close job (python -m app.daily, scheduled by schedule_daily.ps1).
+SCAN_WORKERS = int(os.getenv("SCAN_WORKERS", "3"))
+DAILY_HORIZON = os.getenv("DAILY_HORIZON", "swing")
+DAILY_SCAN_LISTS = [s.strip() for s in os.getenv("DAILY_SCAN_LISTS", "watchlist,holdings,nifty50").split(",")
+                    if s.strip()]
+
+# Alerts: Windows notifications (on by default) and, optionally, Telegram.
+DESKTOP_NOTIFICATIONS = os.getenv("DESKTOP_NOTIFICATIONS", "1").strip() not in ("0", "false", "no", "off")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+# NSE delivery data (daily MTO files) used by the delivery % signal.
+DELIVERY_SIGNAL = os.getenv("DELIVERY_SIGNAL", "1").strip() not in ("0", "false", "no", "off")
+HTTP_USER_AGENT = "SignalDesk/1.0 (personal research tool)"
+
+# Verdict thresholds on the final score (-100..100).
+BUY_THRESHOLD = float(os.getenv("BUY_THRESHOLD", "20"))
+STRONG_THRESHOLD = float(os.getenv("STRONG_THRESHOLD", "45"))
+
+# Blend weights for the final score. ML weight is further scaled by the model's
+# measured out-of-sample skill; news weight applies only when news is available.
+TECH_WEIGHT = float(os.getenv("TECH_WEIGHT", "0.60"))
+ML_WEIGHT = float(os.getenv("ML_WEIGHT", "0.25"))
+NEWS_WEIGHT = float(os.getenv("NEWS_WEIGHT", "0.15"))
+
+# News provider: "official" (NSE company announcements + Yahoo headlines, keyword
+# scored), "headlines" (Yahoo headlines only), "llm" (your LLM, see
+# app/news/llm_provider.py) or "none".
+NEWS_PROVIDER = os.getenv("NEWS_PROVIDER", "official")
+
+# Round-trip cost assumption used in the strategy backtest (0.1% per side).
+COST_PER_SIDE = float(os.getenv("COST_PER_SIDE", "0.001"))
+
+CHART_BARS = 400  # bars sent to the frontend chart
