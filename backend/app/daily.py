@@ -4,12 +4,14 @@
     python -m app.daily --no-notify     # same, without the desktop/Telegram message
 
 Steps:
-  1. merge the latest NSE announcements into the local archive
+  1. merge the latest NSE announcements and insider trades into the local archives
   2. download the day's NSE delivery file and rebuild the delivery panel
-  3. scan DAILY_SCAN_LISTS (default: watchlist, holdings, nifty50) on DAILY_HORIZON
+  3. scan DAILY_SCAN_LISTS (default: watchlist, holdings, nifty50) on DAILY_HORIZON (30 days)
   4. compare with the previous run and send one alert summary
-  5. score journal entries whose horizon has passed
-  6. re-measure the news score's edge (sets the news weight)
+  5. rank RANK_LIST by momentum (Rank tab)
+  6. update the two paper-trading accounts
+  7. score journal entries whose horizon has passed
+  8. re-measure the news score's edge (sets the news weight)
 
 Progress goes to userdata/daily.log; a summary to userdata/daily_last.json.
 Install as a weekday scheduled task with schedule_daily.ps1 (project root).
@@ -21,9 +23,9 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from . import alerts, config, journal, portfolio, scanner, universe, userdata, watchlist
+from . import alerts, config, journal, paper, portfolio, ranking, scanner, universe, userdata, watchlist
 from .data import nse_delivery
-from .news import filings
+from .news import filings, insider
 from .news import log as news_log
 
 log = logging.getLogger("signaldesk.daily")
@@ -57,14 +59,18 @@ def step(name: str, fn, summary: Dict[str, Any]) -> Any:
 
 def run(lists: Optional[List[str]] = None, horizon: Optional[str] = None, notify: bool = True) -> Dict[str, Any]:
     _setup_logging()
-    lists = lists or config.DAILY_SCAN_LISTS
+    lists = list(lists or config.DAILY_SCAN_LISTS)
     horizon = horizon or config.DAILY_HORIZON
+    if horizon == "position" and config.PAPER_SIGNAL_LIST not in lists:
+        lists.append(config.PAPER_SIGNAL_LIST)     # the paper account trades this list's signals
     summary: Dict[str, Any] = {"started": datetime.now().isoformat(timespec="seconds"), "lists": lists,
                                "horizon": horizon, "steps": {}}
     log.info("daily run: lists=%s horizon=%s", lists, horizon)
 
     n_new = step("announcements", lambda: filings.refresh(force=True), summary)
     log.info("announcements: %s new", n_new)
+    n_ins = step("insider_trades", lambda: insider.refresh(force=True), summary)
+    log.info("insider trades: %s new", n_ins)
 
     def delivery() -> int:
         nse_delivery.ensure(date.today() - timedelta(days=10))
@@ -95,6 +101,14 @@ def run(lists: Optional[List[str]] = None, horizon: Optional[str] = None, notify
         summary["notified"] = al["notified"]
         log.info("alerts: %s (notified %s)", len(al["alerts"]), al["notified"])
 
+    rk = step("ranking", lambda: ranking.compute(config.RANK_LIST), summary)
+    if rk:
+        top = [r["symbol"] for r in rk["rows"] if r.get("top")]
+        log.info("ranking %s: top %s = %s", config.RANK_LIST, len(top), ", ".join(top))
+    pp = step("paper", paper_step, summary)
+    if pp:
+        log.info("paper: %s", pp)
+
     js = step("journal", journal.score_pending, summary)
     log.info("journal: %s", js)
     ns = step("news_stats", news_log.evaluate, summary)
@@ -105,6 +119,24 @@ def run(lists: Optional[List[str]] = None, horizon: Optional[str] = None, notify
     userdata.write_json("daily_last.json", summary)
     log.info("done")
     return summary
+
+
+def _fresh(as_of: Optional[str], days: int) -> bool:
+    try:
+        return (date.today() - date.fromisoformat(as_of)).days <= days
+    except (TypeError, ValueError):
+        return False
+
+
+def paper_step() -> Dict[str, Any]:
+    """Update the paper accounts from the saved 30-day scan of PAPER_SIGNAL_LIST and the latest ranking.
+    Stale inputs (older than a few days) are ignored so a missed day never trades on old signals."""
+    scan = scanner.latest(config.PAPER_SIGNAL_LIST, "position") or {}
+    rows = [r for r in scan.get("rows", []) if _fresh(r.get("as_of"), 5)]
+    rk = ranking.latest(config.RANK_LIST)
+    if rk and not _fresh(rk.get("as_of"), 7):
+        rk = None
+    return paper.update(rows, rk)
 
 
 def last() -> Optional[Dict[str, Any]]:

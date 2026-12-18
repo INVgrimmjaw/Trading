@@ -1,10 +1,11 @@
 import * as F from "./format.js";
 import { renderEquityChart, renderPriceChart } from "./charts.js";
-import { renderAlerts, renderJournal, renderPortfolio, renderScan, stopPolling } from "./views.js";
+import { openStopDialog, renderAlerts, renderJournal, renderPaper, renderPortfolio, renderRank, renderScan, stopPolling } from "./views.js";
 
 const $ = (s) => document.querySelector(s);
 const state = {
-  horizon: "swing",
+  horizon: "position",
+  orders: { enabled: false },
   data: null,
   planSide: "long",
   toggles: { ma: true, levels: true, plan: true, markers: true },
@@ -15,6 +16,8 @@ const state = {
 };
 fetch("/api/config").then((r) => r.json()).then((c) => {
   if (c.signals) { state.signalCount = c.signals; $("#sig-count").textContent = c.signals; }
+  if (c.orders) state.orders = c.orders;
+  if (c.default_horizon && !state.data && !/[#&]h=/.test(location.hash)) setHorizon(c.default_horizon);
 }).catch(() => {});
 
 // Basket description from the calibration metadata, e.g. "250 stocks (Nifty 200 + 50 US large caps)".
@@ -217,6 +220,8 @@ function renderVerdict(d) {
     ev ? `Results: <b class="${ev.within_horizon ? "down-text" : ""}">${F.esc(F.dateLabel(ev.results_date))}</b> (${ev.business_days} trading days${ev.within_horizon ? ", inside this horizon" : ""})` : "",
     dl ? `Delivery ${F.num(dl.last_pct, 0)}% on ${F.esc(F.dateLabel(dl.last_date))} (20-day avg ${F.num(dl.avg20, 0)}%)` : "",
     held ? `You hold <b>${F.num(held.qty, 0)}</b> @ ${F.price(held.avg_price)} (${F.pct(p.last / held.avg_price - 1, 1, true)})` : "",
+    d.fundamentals ? `Fundamentals: <b class="${d.fundamentals.quality === "weak" ? "down-text" : d.fundamentals.quality === "strong" ? "up-text" : ""}">${F.esc(d.fundamentals.quality)}</b>` : "",
+    d.insider && d.insider.label !== "none" ? `Insiders (${d.insider.days} days): <b class="${d.insider.label === "buying" ? "up-text" : d.insider.label === "selling" ? "down-text" : ""}">${F.esc(d.insider.label)}</b>` : "",
   ].filter(Boolean);
   $("#verdict").innerHTML = `
     <div class="stock-head">
@@ -255,6 +260,7 @@ function renderVerdict(d) {
     <p>${F.esc(v.summary)}</p>
     ${trackLine}
     ${v.warnings.map((w) => `<div class="callout">⚠ ${F.esc(w)}</div>`).join("")}
+    ${companyHtml(d)}
     <div class="reasons ${isBear ? "bearish" : ""}">
       <div class="for"><h3>${isBear ? "Why bearish" : "Why bullish"}</h3>
         <ul>${v.reasons_for.map((r) => `<li>${F.esc(r.text)} <span class="muted small">(${F.signed(r.contribution, 1)})</span></li>`).join("") || "<li class='muted'>No strong signals</li>"}</ul></div>
@@ -279,6 +285,28 @@ function renderVerdict(d) {
       e.target.textContent = d.in_watchlist ? "★ Watching" : "☆ Watch";
     }
   });
+}
+
+// Fundamentals flags and insider trades: context, not part of the backtested score.
+function companyHtml(d) {
+  const f = d.fundamentals;
+  const ins = d.insider;
+  if (!f && !ins) return "";
+  const lvl = { red: "bear", amber: "neutral", green: "bull" };
+  const fx = f ? `<div><h3>Fundamentals <span class="small muted">(Yahoo Finance, not backtested)</span></h3>
+      <div class="flag-row">${(f.flags || []).map((x) => `<span class="tag ${lvl[x.level]}">${F.esc(x.text)}</span>`).join(" ") || "<span class='small muted'>No red flags.</span>"}</div>
+      <p class="small muted" style="margin:6px 0 0">${[
+        f.pe != null ? `P/E ${F.num(f.pe, 1)}` : "", f.roe != null ? `ROE ${F.pct(f.roe, 0)}` : "",
+        f.profit_margin != null ? `margin ${F.pct(f.profit_margin, 0)}` : "", f.revenue_growth != null ? `sales ${F.pct(f.revenue_growth, 0, true)} y/y` : "",
+        f.earnings_growth != null ? `profit ${F.pct(f.earnings_growth, 0, true)} y/y` : "",
+        f.debt_to_equity != null ? `debt/equity ${F.num(f.debt_to_equity / 100, 2)}` : "", f.sector ? F.esc(f.sector) : ""].filter(Boolean).join(" · ")}</p></div>` : "";
+  const crore = (v) => (v ? `₹${F.num(v / 1e7, 2)} cr` : "₹0");
+  const ix = ins ? `<div><h3>Insider trades <span class="small muted">(NSE filings, last ${ins.days} days)</span></h3>
+      <p class="small" style="margin:0">Promoters, directors and KMP bought <b>${crore(ins.insider_buy_value)}</b> and sold <b>${crore(ins.insider_sell_value)}</b> on the open market
+        (${ins.buyers} buying, ${ins.sellers} selling)${ins.pledge_events ? `; ${ins.pledge_events} pledge event${ins.pledge_events > 1 ? "s" : ""}` : ""}.</p>
+      <ul class="small plain">${(ins.recent || []).slice(0, 4).map((r) => `<li><span class="senti ${r.score > 0 ? "bullish" : r.score < 0 ? "bearish" : "neutral"}">${r.score > 0 ? "+" : r.score < 0 ? "−" : "·"}</span>
+        ${F.esc(F.dateLabel(r.date))} ${F.esc(r.who)} ${F.esc(r.person || "")}: ${F.esc(r.txn || "")} ${F.num(r.qty || 0, 0)} via ${F.esc(r.mode || "?")}${r.value ? ` (${crore(r.value)})` : ""}</li>`).join("")}</ul></div>` : "";
+  return `<div class="company-box ${fx && ix ? "" : "single"}">${fx}${ix}</div>`;
 }
 
 function renderPlan(d) {
@@ -322,7 +350,9 @@ function renderPlan(d) {
       <div class="trigger"><span class="tag bear">SELL</span><span>${F.esc(trig.sell.text)}</span></div>
       ${(trig.patterns || []).map((t) => `<div class="trigger"><span class="tag ${t.side === "buy" ? "bull" : "bear"}">${t.side.toUpperCase()}</span><span>${F.esc(t.name)}: ${F.esc(t.text)}</span></div>`).join("")}
     </div>
-    <div class="section"><h3>If you already hold it</h3><p class="small" style="margin:0">${F.esc(plan.holding_advice)}</p></div>
+    <div class="section"><h3>If you already hold it</h3><p class="small" style="margin:0">${F.esc(plan.holding_advice)}</p>
+      ${state.orders.enabled && d.position && (d.position.sources || []).includes("Angel One")
+        ? `<button type="button" class="btn" id="set-stop" style="margin-top:6px">Set stop-loss on Angel One…</button>` : ""}</div>
     ${planRulesHtml(d)}
     <div class="section"><h3>Position size</h3>
       <div class="sizer">
@@ -331,6 +361,12 @@ function renderPlan(d) {
         <div class="sizer-out" id="sizer-out" aria-live="polite"></div>
       </div>
     </div>`;
+  const ss = $("#set-stop");
+  if (ss) {
+    const trail = plan.trailing_stop.long;
+    const suggested = trail && trail < plan.price ? trail : plan.long.stop_loss;
+    ss.addEventListener("click", () => openStopDialog(d.symbol, suggested, d.position.qty));
+  }
   $("#plan").querySelectorAll("[data-side]").forEach((b) => b.addEventListener("click", () => {
     state.planSide = b.dataset.side;
     renderPlan(state.data);
@@ -591,7 +627,7 @@ $("#price-table-btn").addEventListener("click", (e) => {
 });
 
 // ---------------------------------------------------------------- routing
-const VIEWS = { scan: renderScan, portfolio: renderPortfolio, journal: renderJournal, alerts: renderAlerts };
+const VIEWS = { scan: renderScan, rank: renderRank, paper: renderPaper, portfolio: renderPortfolio, journal: renderJournal, alerts: renderAlerts };
 
 function showView(view) {
   document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", a.dataset.view === view ? "page" : "false"));

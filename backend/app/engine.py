@@ -10,8 +10,8 @@ import pandas as pd
 from . import config
 from .analysis import (backtest, candlesticks, chart_patterns, indicators, ml_model, plan_sim, priors, regime,
                        scoring, signals, trade_plan)
-from .data import events, market_data, nse_delivery
-from .news import get_provider
+from .data import events, fundamentals, market_data, nse_delivery
+from .news import get_provider, insider
 from .news import log as news_log
 
 _result_cache: Dict[Any, Any] = {}
@@ -274,6 +274,20 @@ def _analyze(listing: Dict[str, str], horizon_key: str, include_news: bool) -> D
                          f"{h}-day horizon. Results can gap the price past any stop-loss, and chart signals "
                          f"cannot anticipate them. Consider waiting for the results or trading smaller. "
                          f"Confidence is capped at Medium.")
+    try:
+        fund = fundamentals.get(symbol)
+    except Exception:
+        fund = None
+    if fund and fund["quality"] == "weak" and "BUY" in action:
+        confidence = min(confidence, 64.0)
+        reds = "; ".join(x["text"] for x in fund["flags"] if x["level"] == "red")
+        warnings_.append(f"Weak fundamentals: {reds}. A chart can look strong while the business deteriorates. "
+                         f"This check is not backtested (free history is too short); the journal tracks it. "
+                         f"Confidence is capped at Medium.")
+    try:
+        insiders = insider.summary(symbol)
+    except Exception:
+        insiders = None
     conf_label = "High" if confidence >= 65 else ("Medium" if confidence >= 45 else "Low")
     if "SELL" in action:
         warnings_.append("SELL readings have been the weakest verdicts out of sample (see track record). "
@@ -351,6 +365,8 @@ def _analyze(listing: Dict[str, str], horizon_key: str, include_news: bool) -> D
         "regime": {**cur_regime, "scoring": "regime" if reg_edges else "global",
                    "selection": priors.regime_scoring(horizon_key)} if cur_regime else None,
         "events": event,
+        "fundamentals": fund,
+        "insider": insiders,
         "signal_count": int(raw.shape[1]),
         "delivery": ({"available": True, "last_pct": float(delivery.iloc[-1]),
                       "last_date": _date(delivery.index[-1]),

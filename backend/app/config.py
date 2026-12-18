@@ -32,7 +32,7 @@ HORIZONS = {
     "swing": {"days": 10, "label": "Swing (about 2 weeks)", "atr_mult": 2.0},
     "position": {"days": 30, "label": "Positional (about 6 weeks)", "atr_mult": 3.0},
 }
-DEFAULT_HORIZON = "swing"
+DEFAULT_HORIZON = os.getenv("DEFAULT_HORIZON", "position")   # the horizon with a measured edge
 
 # How much daily history to download. More history = more backtest samples.
 HISTORY_PERIOD = os.getenv("HISTORY_PERIOD", "5y")
@@ -56,7 +56,8 @@ USERDATA_DIR = Path(os.getenv("USERDATA_DIR", str(PROJECT_ROOT / "userdata")))
 
 # Scanner and the daily after-close job (python -m app.daily, scheduled by schedule_daily.ps1).
 SCAN_WORKERS = int(os.getenv("SCAN_WORKERS", "3"))
-DAILY_HORIZON = os.getenv("DAILY_HORIZON", "swing")
+# 30 days is the horizon with a measured out-of-sample edge, so the daily job uses it.
+DAILY_HORIZON = os.getenv("DAILY_HORIZON", "position")
 DAILY_SCAN_LISTS = [s.strip() for s in os.getenv("DAILY_SCAN_LISTS", "watchlist,holdings,nifty50").split(",")
                     if s.strip()]
 
@@ -83,6 +84,34 @@ NEWS_WEIGHT = float(os.getenv("NEWS_WEIGHT", "0.15"))
 # scored), "headlines" (Yahoo headlines only), "llm" (your LLM, see
 # app/news/llm_provider.py) or "none".
 NEWS_PROVIDER = os.getenv("NEWS_PROVIDER", "official")
+
+# LLM news reader (NEWS_PROVIDER=llm): Claude via the Anthropic Messages API.
+# Credentials: ANTHROPIC_API_KEY, or ANTHROPIC_AUTH_TOKEN, or an `ant auth login` profile.
+LLM_MODEL = os.getenv("LLM_MODEL", "claude-opus-5-5").strip()
+LLM_EFFORT = os.getenv("LLM_EFFORT", "low").strip()        # low | medium | high | xhigh | max
+LLM_MAX_ITEMS = int(os.getenv("LLM_MAX_ITEMS", "25"))      # newest items sent per stock
+
+# Fundamentals check (Yahoo Finance): warns on BUY verdicts for weak companies.
+FUNDAMENTALS = os.getenv("FUNDAMENTALS", "1").strip() not in ("0", "false", "no", "off")
+
+# Momentum ranking (Rank tab): top N by the tested momentum measure.
+RANK_LIST = os.getenv("RANK_LIST", "nifty200")
+RANK_TOP_N = int(os.getenv("RANK_TOP_N", "20"))
+
+# Paper trading: two simulated accounts that follow the signals and the ranking.
+PAPER_CAPITAL = float(os.getenv("PAPER_CAPITAL", "1000000"))
+PAPER_RISK_PCT = float(os.getenv("PAPER_RISK_PCT", "1.0"))        # % of equity risked per signal trade
+PAPER_MAX_POSITIONS = int(os.getenv("PAPER_MAX_POSITIONS", "10"))
+PAPER_SIGNAL_LIST = os.getenv("PAPER_SIGNAL_LIST", "nifty50")
+PAPER_MIN_ACTION = os.getenv("PAPER_MIN_ACTION", "STRONG BUY")      # or "BUY"
+
+# Telegram commands (/analyze TCS ...). Needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID;
+# only messages from that chat are answered.
+TELEGRAM_COMMANDS = os.getenv("TELEGRAM_COMMANDS", "1").strip() not in ("0", "false", "no", "off")
+
+# Stop-loss orders on Angel One (GTT rules). Off unless you turn it on; every
+# order is shown for confirmation first and only SELL stops up to your holding are allowed.
+ANGEL_ORDERS = os.getenv("ANGEL_ORDERS", "0").strip() in ("1", "true", "yes", "on")
 
 # Round-trip cost assumption used in the strategy backtest (0.1% per side).
 COST_PER_SIDE = float(os.getenv("COST_PER_SIDE", "0.001"))

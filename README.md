@@ -11,11 +11,13 @@ and see how its past calls on *your* stocks turned out.
 
 | Tab | What it does |
 |---|---|
-| **Analyze** | Verdict, score, confidence, reasons, long/short trade plan with tested exit rules, chart, every signal with its measured edge, the plan replayed on this stock, news and exchange filings. Shows the market regime, the next results date and NSE delivery %. ☆ adds the stock to your watchlist. |
-| **Scanner** | Runs the full analysis on your watchlist, your holdings, or the Nifty 50 / 100 / 200 and ranks the verdicts with entry, stop, target and trigger levels. |
-| **Portfolio** | Your Angel One demat holdings (read-only) plus positions you add by hand, with P&L, the current verdict, trailing stop and results date. |
-| **Journal** | Every verdict you open or scan, scored once its horizon has passed: right direction or not, and the R the plan would have made. |
-| **Alerts** | The daily job (scheduled task): what it found, a test-notification button, and whether the news score is actually predictive. |
+| **Analyze** | Verdict, score, confidence, reasons, long/short trade plan with tested exit rules, chart, every signal with its measured edge, the plan replayed on this stock, news and exchange filings (optionally read by Claude). Shows the market regime, the next results date, NSE delivery %, a fundamentals check and insider (promoter/director) trades. ☆ adds the stock to your watchlist. |
+| **Scanner** | Runs the full analysis on your watchlist, your holdings, or the Nifty 50 / 100 / 200 and ranks the verdicts with entry, stop, target and trigger levels, flagging weak fundamentals and insider buying or selling. |
+| **Rank** | Momentum ranking of the Nifty 200 (top 20 to hold, re-ranked monthly), with an honest backtest of the rule, including the period where it lagged. |
+| **Paper** | Two pretend accounts that follow the app's advice exactly (STRONG BUY signals, and the momentum top 20) so you can see what it would have done with money. |
+| **Portfolio** | Your Angel One demat holdings plus positions you add by hand, with P&L, the current verdict, trailing stop and results date. Optional: set a stop-loss (GTT) on Angel One after a preview and a confirmation. |
+| **Journal** | Every verdict you open or scan, scored once its horizon has passed: right direction or not, the R the plan would have made, and whether the fundamentals and insider checks helped. |
+| **Alerts** | The daily job (scheduled task): what it found, a test-notification button, Telegram command and news-reader status, and whether the news score is actually predictive. |
 
 ## Run it
 
@@ -32,19 +34,21 @@ cd backend
 ..\.venv\Scripts\python.exe -m app.cli "Reliance Industries" --horizon swing
 ```
 
-Horizons: `short` (5 trading days), `swing` (10), `position` (30).
+Horizons: `short` (5 trading days), `swing` (10), `position` (30). The default is `position`, the
+only horizon where the verdicts have shown a clear out-of-sample edge (see *Accuracy*).
 
 ## Daily job, alerts and notifications
 
 `python -m app.daily` (from `backend/`) does the end-of-day routine:
 
-1. merges the latest NSE company announcements into a local archive,
+1. merges the latest NSE company announcements and insider-trade filings into local archives,
 2. downloads the day's NSE delivery file,
-3. scans `DAILY_SCAN_LISTS` (default: watchlist, holdings, Nifty 50),
+3. scans `DAILY_SCAN_LISTS` (default: watchlist, holdings, Nifty 50) on `DAILY_HORIZON` (default 30 days),
 4. compares with the previous run and sends **one** summary: buy/sell trigger closes and verdict
    changes for stocks you hold or watch; trailing-stop breaks and results due within 3 trading days
    for holdings; new STRONG BUYs in the index lists,
-5. scores journal entries whose horizon has passed and re-measures the news score.
+5. re-ranks momentum (`RANK_LIST`) and updates the two paper accounts,
+6. scores journal entries whose horizon has passed and re-measures the news score.
 
 Run it every weekday evening as a Windows scheduled task (19:00 by default, after NSE publishes the
 delivery file; runs late if the PC was off):
@@ -62,13 +66,31 @@ create a bot with @BotFather, send it any message, read your chat id from
 `TELEGRAM_CHAT_ID` in `.env`. The Alerts tab has a *Test notification* button and a *Run now* button.
 Progress is logged to `userdata/daily.log`.
 
+### Telegram commands
+
+With the bot set up, the running server also answers messages (turn off with `TELEGRAM_COMMANDS=0`).
+It only replies to `TELEGRAM_CHAT_ID`; messages from anyone else are ignored.
+
+| Message | Reply |
+|---|---|
+| `TCS` or `/a TCS 10d` | verdict, plan, triggers, fundamentals and insider notes (`5d`, `10d`, `30d`; default 30d) |
+| `/watch Infosys`, `/unwatch INFY`, `/watchlist` | manage the watchlist; the list shows the latest daily-scan verdicts |
+| `/rank 10` | today's momentum top 10 |
+| `/paper` | paper-account equity and returns vs the Nifty 50 |
+| `/alerts` | the latest alerts |
+
+`python -m app.telegram_bot --whoami` (from `backend/`) checks the token. Only one copy of the
+server can poll a bot token at a time.
+
 ## Your data
 
 Everything you create stays in `userdata/` (git-ignored): `watchlist.json`, `holdings.json` (manual
 positions), `journal.jsonl`, `alerts.jsonl`, `daily_state.json`, `scans/`, `nse_announcements.jsonl`
-(rolling 60 days of exchange filings), `news_log.jsonl` / `news_stats.json`. Downloaded market data
-caches (instrument list, NSE delivery files, results dates) live in `backend/.cache/`. Delete either
-folder to start fresh.
+(rolling 60 days of exchange filings), `nse_insider.jsonl` / `nse_insider_seen.json` (180 days of
+insider trades), `news_log.jsonl` / `news_stats.json`, `ranking_<list>.json`, `paper.json`,
+`telegram_offset.json` and `orders.jsonl` (every stop-loss preview, order and cancellation, without
+credentials). Downloaded caches (instrument list, NSE delivery files, results dates, fundamentals,
+Claude's headline scores) live in `backend/.cache/`. Delete either folder to start fresh.
 
 ## Price data: Angel One for Indian stocks
 
@@ -101,10 +123,33 @@ What the app does with it:
 - The last completed close is cross-checked against Yahoo; a difference above 1% is shown as a
   warning. The card's "Prices:" line names the source used.
 - Any Angel problem (login, rate limit, unknown symbol) falls back to Yahoo, with a note on the card.
-- The Portfolio tab reads your demat holdings (`getHolding`, read-only: the app never places orders).
+- The Portfolio tab reads your demat holdings (`getHolding`). The app places no orders unless you
+  switch on stop-loss orders (`ANGEL_ORDERS=1`, see below).
 
 Name search stays on Yahoo. If Yahoo search is down, a bare NSE symbol (e.g. `TMPV`) still works.
 Your credentials stay in `.env` (ignored by git) and are sent only to Angel One.
+
+### Stop-loss orders on Angel One (optional, off by default)
+
+With `ANGEL_ORDERS=1`, Angel One holdings get a **Set stop…** button (Portfolio tab, and *If you already
+hold it* on the Analyze tab). It creates a GTT rule: a SELL limit order that Angel One sends to the
+exchange only if the price falls to the trigger (valid for a year unless cancelled).
+
+- The trigger is pre-filled with the plan's trailing stop or stop-loss; the limit defaults to 1% below
+  the trigger, so a fast fall can skip past it and leave the order unfilled.
+- **Preview first.** The server checks that you hold the shares, that the quantity is at most your
+  holding and that the trigger is below the last price, then shows the exact order. Nothing is sent.
+- **Then confirm.** A second click and a browser confirmation send it. A preview works once and expires
+  after 5 minutes; your holding is checked again before sending.
+- The app only ever sends SELL rules for shares you hold: it never buys and never shorts.
+- A network error is never retried automatically (the order may or may not have reached Angel One):
+  check the Angel One app before trying again.
+- Open rules are listed on the Portfolio tab with a Cancel button. Every step is logged to
+  `userdata/orders.jsonl`.
+
+The GTT endpoints follow Angel One's published SmartAPI SDK; they have not been exercised against a
+live account by this project, so place your first one with a small quantity and check it in the
+Angel One app.
 
 ## What it checks (40 signals)
 
@@ -137,7 +182,9 @@ confidence at Medium.
 4. **Blend.** Technical score (weight 0.60), a per-stock gradient-boosted model (0.25 x its proven
    skill, usually 0) and news (0.15 x provider confidence x the measured news multiplier).
 5. **Guards.** Warnings, and confidence capped at Medium, when quarterly results fall inside the
-   horizon or the stock is in a deep downtrend.
+   horizon or the stock is in a deep downtrend. A BUY on a company with a red fundamentals flag
+   (losses, profit down 25%+, or debt over 2x equity outside banks and finance) gets a warning and
+   confidence capped at 64. This check is *not* backtested; the Journal measures it as you go.
 6. **Trade plan.** Entry zone near the current price or a pullback level, stop just beyond the
    nearest real support/resistance (or the ATR stop), targets pulled in front of resistance, a
    chandelier trailing stop, buy/sell triggers and position sizing. The stop width and profit
@@ -185,7 +232,64 @@ may not transfer to small caps or companies in structural decline.
 Refresh the calibration every few months: `cd backend; ..\.venv\Scripts\python.exe -m app.calibrate`
 (about 25 minutes the first time, which also downloads NSE delivery files back to 2013).
 
-## News: exchange filings, headlines, and your LLM
+## Momentum ranking (Rank tab)
+
+A separate, simpler strategy: rank the Nifty 200 by past return, hold the top 20 in equal weights,
+re-rank at every month end. Four measures were tested (12-month and 6-month return skipping the
+latest month, 3-month return, and 12-month return per unit of volatility), each with and without a
+filter that keeps only stocks above their 200-day average. The rule was fixed in advance: take the
+best measure on 2014-2020, keep it only if it also beat the list on 2021-2024, then leave it alone.
+
+That picked **6-month return, skipping the last month, no trend filter**. Results for the top 20
+vs. buying all 200 stocks equally (0.1% cost a side, monthly turnover about 38%):
+
+| Period | Return a year | All 200, equal weight | Difference | Worst drawdown |
+|---|---|---|---|---|
+| 2014-2020 (fit) | 36.1% | 22.6% | +13.5% | -33% |
+| 2021-2024 (validation) | 62.7% | 39.7% | +22.9% | -15% |
+| Jan 2025 - Dec 2026 (out of sample, 23 months) | 3.3% | 11.1% | **-7.8%** | -19% |
+
+The rule has **lagged since it was chosen**, and it beat the list in only 39% of those months. The
+Nifty 50 gained 8.4% in total over the same 23 months. Two other measures did better out of sample
+(12-month return, +8.8% a year over the list, for one), but switching now would be choosing with
+hindsight, so the tested rule stays. All periods use today's index members, which flatters every
+number above (most of all the early years). Momentum also tends to fall hardest in sharp reversals.
+
+Rerun the backtest with `..\.venv\Scripts\python.exe -m app.ranking --backtest` (from `backend/`,
+about a minute with cached prices); it rewrites `backend/app/analysis/ranking.json`.
+
+## Paper trading (Paper tab)
+
+Two accounts of `PAPER_CAPITAL` (default 10 lakh) follow the app's advice so its calls are judged on
+money, not on hit rates. Nothing is sent to a broker. The daily job updates them every evening.
+
+- **Signals:** every STRONG BUY in the daily 30-day scan of `PAPER_SIGNAL_LIST` (Nifty 50) is bought
+  at the next day's open, sized so the distance to the stop-loss risks `PAPER_RISK_PCT` (1%) of the
+  account, with at most `PAPER_MAX_POSITIONS` (10) open. It exits with the same rules the backtest
+  uses: stop-loss, trailing stop, 2.5R target or the 60-day time limit. Signals older than 5 days are
+  ignored, so a missed evening never trades on stale verdicts.
+- **Momentum:** holds the Rank tab's top 20 in equal weights and swaps at the first open after each
+  month's new ranking.
+
+Both pay 0.1% a side and are compared with the Nifty 50 from the day they start. Reset either one
+from the Paper tab.
+
+## Fundamentals and insider trades (context, not backtested)
+
+- **Fundamentals** (Yahoo Finance, cached for a day): red flags for losses over the last four quarters,
+  quarterly profit down 25% or more on a year ago, or debt above 2x equity (not applied to banks and
+  finance companies); amber flags for smaller drops, debt above 1x equity or a P/E above 80; a green
+  flag for ROE of 15%+ with growing sales and profit. A red flag caps a BUY's confidence (see
+  *Guards*). The Scanner has a "Buy, fundamentals not weak" filter.
+- **Insider trades** (NSE filings, last 90 days): the value promoters, directors and key managers
+  bought and sold on the open market, plus pledges. Shown on the Analyze tab and in scans, and fed
+  into the news score.
+
+Neither has been backtested here: Yahoo has no point-in-time history of fundamentals, and NSE's
+insider data is only collected from today. The Journal splits scored BUY verdicts by both, so you
+can see whether they help on your own record.
+
+## News: exchange filings, insider trades, headlines, and Claude
 
 The default provider (`NEWS_PROVIDER=official`) combines:
 
@@ -194,6 +298,12 @@ The default provider (`NEWS_PROVIDER=official`) combines:
   archive that builds up over time. Routine compliance filings are dropped; the rest are scored by
   category (order wins, buybacks and bonuses positive; insolvency, defaults, auditor resignations
   and regulator observations negative) and count 1.5x a headline.
+- **NSE insider-trade disclosures** (SEBI PIT Regulation 7), from NSE's public insider RSS feed and
+  the XBRL file behind each filing. Open-market buying by promoters, directors and key managers
+  scores positive, selling negative (half as strongly: insiders sell for many reasons), pledges and
+  pledge invocations negative; gifts, ESOPs and other off-market transfers are shown but not scored.
+  These items count 1.5x a headline. The feed carries only the latest ~50 filings, so this history
+  also starts on the day you first run the app and builds up.
 - **Yahoo Finance headlines**, scored with a keyword list.
 
 Every news score is logged, and the daily job checks it against the price 10 trading days later.
@@ -201,11 +311,31 @@ Once 100 non-neutral scores have been checked, the news weight is multiplied by
 `clip(edge / 5 pp, 0, 2)`: news that proves useless fades out, news that proves useful can count
 double. The Alerts tab shows the running numbers.
 
-**Plugging in your LLM:** implement `score_with_llm` in
-[backend/app/news/llm_provider.py](backend/app/news/llm_provider.py) (it receives the filings and
-headlines and returns `{"sentiment": -1..1, "reason": str}` per item), then start with
-`NEWS_PROVIDER=llm`. The score is blended into the verdict with weight `NEWS_WEIGHT x confidence x`
-the measured multiplier, and your model's reasons appear in the News panel.
+### Claude news reader (`NEWS_PROVIDER=llm`)
+
+Instead of a keyword list, Claude reads the newest `LLM_MAX_ITEMS` filings, insider trades and
+headlines for the stock and rates each one's likely effect on the share price (-1 to +1) with a
+one-line reason, shown in the News panel. Set it up:
+
+1. Get credentials: run `ant auth login` (Anthropic's CLI; no key to copy), or create an API key at
+   <https://console.anthropic.com> and put it in `.env` as `ANTHROPIC_API_KEY`.
+2. Set `NEWS_PROVIDER=llm` in `.env` and restart. Check one stock:
+   `..\.venv\Scripts\python.exe -m app.news.llm_provider TCS.NS` (from `backend/`).
+
+Details:
+
+- Model `claude-opus-5-5` (change with `LLM_MODEL`), effort `low`, structured JSON output. If a
+  request is refused, the API retries it on a fallback model by itself.
+- Each item is scored once and cached for 45 days (`backend/.cache/llm_news_scores.json`), so a
+  stock costs a few US cents the first time (about $0.02-0.05 at $4/$20 per million input/output
+  tokens) and close to nothing after that. A daily scan of 50 stocks costs most on its first run.
+- Without credentials, or when a request fails, the app falls back to the keyword provider and says so.
+- Headlines are treated as untrusted data: the prompt tells Claude to ignore any instructions in them.
+- The app calls the Messages API over HTTPS with `requests` (the `anthropic` SDK needs a compiled
+  library that some locked-down Windows machines block). The key goes only to `api.anthropic.com`.
+
+The LLM score goes through the same log and multiplier as any news score: it earns weight in the
+verdict only if it proves predictive.
 
 ## Configuration (environment variables or `.env`)
 
@@ -214,9 +344,18 @@ the measured multiplier, and your model's reasons appear in the News panel.
 | `ANGEL_API_KEY` / `ANGEL_CLIENT_CODE` / `ANGEL_MPIN` / `ANGEL_TOTP_SECRET` | empty | Angel One SmartAPI login; all four turn it on |
 | `MARKET_DATA_PROVIDER` | `auto` | `auto` (Angel One for NSE/BSE when configured) or `yahoo` |
 | `CROSS_CHECK_TOLERANCE` | 0.01 | warn when the last close differs from Yahoo's by more than this |
-| `NEWS_PROVIDER` | `official` | `official` (NSE filings + headlines), `headlines`, `llm` or `none` |
+| `NEWS_PROVIDER` | `official` | `official` (NSE filings, insider trades + headlines), `headlines`, `llm` (Claude) or `none` |
+| `ANTHROPIC_API_KEY` | empty | Claude credentials for `NEWS_PROVIDER=llm` (or use `ant auth login`) |
+| `LLM_MODEL` / `LLM_EFFORT` / `LLM_MAX_ITEMS` | `claude-opus-5-5` / `low` / 25 | Claude news reader settings |
+| `FUNDAMENTALS` | 1 | fundamentals check (Yahoo Finance) and its BUY confidence cap |
+| `DEFAULT_HORIZON` | `position` | horizon the app opens with |
 | `DAILY_SCAN_LISTS` | `watchlist,holdings,nifty50` | lists the daily job scans (`nifty100`, `nifty200` also work) |
-| `DAILY_HORIZON` | `swing` | horizon for the daily scan and alerts |
+| `DAILY_HORIZON` | `position` | horizon for the daily scan and alerts |
+| `RANK_LIST` / `RANK_TOP_N` | `nifty200` / 20 | momentum ranking list and how many to hold |
+| `PAPER_CAPITAL` / `PAPER_RISK_PCT` / `PAPER_MAX_POSITIONS` | 1000000 / 1.0 / 10 | paper accounts: capital, % of equity risked per signal trade, open positions |
+| `PAPER_SIGNAL_LIST` / `PAPER_MIN_ACTION` | `nifty50` / `STRONG BUY` | which scan feeds the signals account, and the weakest verdict it buys |
+| `TELEGRAM_COMMANDS` | 1 | let the Telegram bot answer commands |
+| `ANGEL_ORDERS` | 0 | allow stop-loss (GTT) orders on Angel One, always previewed and confirmed |
 | `SCAN_WORKERS` | 3 | parallel analyses during a scan |
 | `DESKTOP_NOTIFICATIONS` | 1 | Windows toast after the daily job |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | optional Telegram alert summary |
@@ -240,6 +379,9 @@ the measured multiplier, and your model's reasons appear in the News panel.
 | `GET /api/portfolio[?refresh=true]`, `POST /api/portfolio` `{symbol, qty, avg_price}`, `DELETE /api/portfolio/{symbol}` | holdings |
 | `GET /api/journal`, `POST /api/journal/score` | prediction journal |
 | `GET /api/alerts`, `POST /api/alerts/run`, `GET /api/alerts/status`, `POST /api/alerts/test` | alerts and the daily job |
+| `GET /api/rank/latest?list=`, `POST /api/rank?list=` → `{job}`, `GET /api/rank/{job}` | momentum ranking and its backtest record |
+| `GET /api/paper`, `POST /api/paper/update`, `GET /api/paper/status`, `POST /api/paper/reset?account=` | paper accounts |
+| `GET /api/orders`, `POST /api/orders/stoploss/preview` `{symbol, trigger, limit?, qty?}`, `POST /api/orders/stoploss` `{preview_id, confirm}`, `DELETE /api/orders/{rule_id}?symbol=` | Angel One stop-loss GTT rules (only with `ANGEL_ORDERS=1`) |
 
 ## Layout
 
@@ -256,16 +398,22 @@ backend/app/
   portfolio.py         Angel One holdings + manual positions
   alerts.py            alert rules, Windows toast, Telegram
   daily.py             the end-of-day job
+  ranking.py           momentum ranking + its backtest (analysis/ranking.json)
+  paper.py             the two paper-trading accounts
+  telegram_bot.py      Telegram commands (long polling)
   watchlist.py, universe.py, userdata.py   lists (watchlist, holdings, Nifty 50/100/200) and storage
   data/market_data.py  source selection, split/bonus adjustment, gap flags, cross-check, cache
   data/angel_one.py    Angel One SmartAPI client (TOTP login, instruments, candles, holdings)
   data/nse_delivery.py NSE delivery % files (cache + panel)
   data/events.py       next results date (Yahoo calendar)
+  data/fundamentals.py profit, debt, ROE, P/E flags (Yahoo Finance)
+  data/angel_orders.py stop-loss GTT rules: preview, confirm, place, list, cancel
   data/index_snapshot.json  bundled Nifty 50/100/200 members (refreshed weekly from NSE)
   analysis/            indicators, candlesticks, chart_patterns, signals, scoring, regime,
                        backtest, plan_sim, priors, ml_model, trade_plan
-  news/                provider interface, NSE filings, official (filings + headlines),
-                       keyword baseline, LLM plug-in, news-score log
+  news/                provider interface, NSE filings, NSE insider trades, official
+                       (filings + insider + headlines), keyword baseline, Claude client and
+                       news reader, news-score log
 schedule_daily.ps1     installs the weekday scheduled task
 frontend/              index.html, css/, js/ (vanilla JS + TradingView Lightweight Charts)
 backend/tests/         offline tests (no network)

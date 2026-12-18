@@ -38,6 +38,8 @@ def entry_from(result: Dict[str, Any], source: str) -> Dict[str, Any]:
         "target": lp["targets"][0]["price"] if lp.get("targets") else None,
         "max_hold": (p.get("rules") or {}).get("max_hold") or 2 * result["horizon"]["days"],
         "regime": (result.get("regime") or {}).get("key"),
+        "fund_quality": (result.get("fundamentals") or {}).get("quality"),
+        "insider": (result.get("insider") or {}).get("label"),
         "status": "pending",
     }
 
@@ -166,4 +168,18 @@ def stats() -> Dict[str, Any]:
     all_rows = _all()
     return {"scored": len(rows), "pending": sum(1 for e in all_rows if e.get("status") != "scored"),
             "base_up_rate": float(np.mean([e["fwd_return"] > 0 for e in rows])) if rows else None,
-            "by_action": by_action}
+            "by_action": by_action,
+            "buys_by_fundamentals": _split(rows, "fund_quality", ("strong", "ok", "weak")),
+            "buys_by_insider": _split(rows, "insider", ("buying", "mixed", "selling"))}
+
+
+def _split(rows: List[Dict[str, Any]], field: str, values) -> List[Dict[str, Any]]:
+    """BUY / STRONG BUY verdicts grouped by a tag, to measure the unbacktested checks on your own record."""
+    buys = [e for e in rows if "BUY" in e["action"] and e.get("hit") is not None]
+    out = []
+    for v in values:
+        sub = [e for e in buys if e.get(field) == v]
+        out.append({"value": v, "n": len(sub),
+                    "hit_rate": float(np.mean([e["hit"] for e in sub])) if sub else None,
+                    "avg_return": float(np.mean([e["fwd_return"] for e in sub])) if sub else None})
+    return out

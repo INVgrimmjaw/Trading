@@ -1,14 +1,15 @@
-"""Default news provider: official NSE filings plus Yahoo Finance headlines.
+"""Default news provider: official NSE filings, insider trades and Yahoo Finance headlines.
 
 Filings come straight from the company via the exchange, so material ones
-(orders, buybacks, defaults, auditor exits...) count 1.5x a headline. Both are
+(orders, buybacks, defaults, auditor exits...) count 1.5x a headline, as do
+open-market trades by promoters, directors and KMP (app/news/insider.py). All are
 recency-weighted with a 3-day half-life. Non-Indian stocks get headlines only.
 """
 import time
 from datetime import datetime, timezone
 from typing import List
 
-from . import filings
+from . import filings, insider
 from .base import NewsItem, NewsProvider, NewsSentiment, label_for
 from .headlines import fetch_headlines, score_headline
 
@@ -48,6 +49,20 @@ class OfficialNewsProvider(NewsProvider):
                                   publisher="NSE filing", link=f["link"], published=_iso(f.get("ts")),
                                   sentiment=round(s, 3), label=label_for(s), reason=f["reason"]))
         try:
+            ins = insider.as_news(symbol)
+        except Exception as e:
+            ins, errors = [], errors + [f"insider trades: {e}"]
+        for x in ins:
+            s = float(x["sentiment"])
+            ts = x.get("providerPublishTime")
+            if s:
+                w = _weight(ts, now) * 1.5
+                num, den = num + w * s, den + w
+                scored += 1
+                material += 1
+            items.append(NewsItem(title=x["title"], publisher=x["publisher"], link=x["link"], published=_iso(ts),
+                                  sentiment=round(s, 3), label=label_for(s), reason=x["reason"]))
+        try:
             heads = fetch_headlines(symbol, company)
         except Exception as e:
             heads, errors = [], errors + [f"headlines: {e}"]
@@ -71,7 +86,8 @@ class OfficialNewsProvider(NewsProvider):
         conf = min(0.6, 0.15 * material + 0.08 * (scored - material))
         lab = label_for(score)
         n_f = len(fl)
-        summary = (f"{n_f} exchange filing{'s' if n_f != 1 else ''} ({material} material) and "
+        summary = (f"{n_f} exchange filing{'s' if n_f != 1 else ''}, "
+                   f"{len(ins)} insider filing{'s' if len(ins) != 1 else ''} ({material} material in all) and "
                    f"{len(heads)} headline{'s' if len(heads) != 1 else ''}; overall {lab}.")
         return NewsSentiment(provider=self.name, available=True, score=round(score, 3), label=lab,
                              confidence=conf, summary=summary, items=items[:25])

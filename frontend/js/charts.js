@@ -216,4 +216,34 @@ export function renderEquityChart(el, legendEl, curve) {
   equity_ = ch;
 }
 
+// Two lines on one percent axis (e.g. a strategy vs its benchmark). Several can be on a page;
+// each element keeps its own chart. curve: [{time, a, b}] in percent; names: [labelA, labelB].
+const compare_ = new Map();
+export function renderCompareChart(el, legendEl, curve, names) {
+  if (compare_.has(el)) { compare_.get(el).remove(); compare_.delete(el); }
+  if (!curve || !curve.length) return;
+  const t = theme();
+  const ch = LW.createChart(el, {
+    ...baseOptions(t),
+    localization: { priceFormatter: (v) => `${v.toFixed(0)}%` },
+    handleScroll: false, handleScale: false,
+  });
+  const sa = ch.addLineSeries({ color: t.bull, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "" });
+  const sb = ch.addLineSeries({ color: t.alt, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "" });
+  sa.setData(curve.map((p) => ({ time: p.time, value: p.a })));
+  sb.setData(curve.filter((p) => p.b != null).map((p) => ({ time: p.time, value: p.b })));
+  sa.createPriceLine({ price: 0, color: t.axis, lineWidth: 1, lineStyle: LW.LineStyle.Solid, axisLabelVisible: false });
+  ch.timeScale().fitContent();
+  const byTime = new Map(curve.map((p) => [p.time, p]));
+  const last = curve[curve.length - 1];
+  const show = (p) => {
+    legendEl.innerHTML = `<span>${esc(p.time)}</span>`
+      + `<span><i class="sw" style="background:${t.bull}"></i>${esc(names[0])} <b>${p.a.toFixed(1)}%</b></span>`
+      + (p.b != null ? `<span><i class="sw" style="background:${t.alt}"></i>${esc(names[1])} <b>${p.b.toFixed(1)}%</b></span>` : "");
+  };
+  show(last);
+  ch.subscribeCrosshairMove((param) => show((param.time && byTime.get(param.time)) || last));
+  compare_.set(el, ch);
+}
+
 export { price };

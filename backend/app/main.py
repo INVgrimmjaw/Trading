@@ -14,22 +14,25 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import alerts, config, daily, engine, journal, portfolio, scanner, universe, watchlist
+from . import (alerts, config, daily, engine, journal, paper, portfolio, ranking, scanner, telegram_bot, universe,
+               watchlist)
 from .analysis import priors, signals
-from .data import angel_one, market_data
-from .news import filings, get_provider
+from .data import angel_one, angel_orders, market_data
+from .news import filings, get_provider, insider
+from .news import llm_provider
 from .news import log as news_log
 
 ANNOUNCEMENT_REFRESH = 30 * 60
 
 
 def _announcement_loop() -> None:
-    """Keep the local NSE announcement archive growing while the server runs."""
+    """Keep the local NSE announcement and insider-trade archives growing while the server runs."""
     while True:
-        try:
-            filings.refresh()
-        except Exception:
-            pass
+        for fn in (filings.refresh, insider.refresh):
+            try:
+                fn()
+            except Exception:
+                pass
         time.sleep(ANNOUNCEMENT_REFRESH)
 
 FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend"))
@@ -43,6 +46,7 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=angel_one.warm, daemon=True).start()
     if config.NEWS_PROVIDER.lower() in ("official", "llm"):
         threading.Thread(target=_announcement_loop, daemon=True).start()
+    telegram_bot.start_background()
     yield
 
 
@@ -64,6 +68,9 @@ def get_config():
         "news_provider": get_provider().name,
         "market_data": market_data.provider_status(),
         "signals": len(signals.META),
+        "orders": angel_orders.status(),
+        "llm": llm_provider.status(),
+        "telegram_commands": telegram_bot.enabled(),
     }
 
 
@@ -169,7 +176,7 @@ class Holding(BaseModel):
 def get_portfolio(refresh: bool = False):
     h = portfolio.holdings(refresh)
     scan = scanner.latest("holdings", config.DAILY_HORIZON)
-    return {**h, "scan": scan}
+    return {**h, "scan": scan, "horizon": config.DAILY_HORIZON, "orders": angel_orders.status()}
 
 
 @app.post("/api/portfolio")
@@ -203,7 +210,9 @@ def get_alerts(limit: int = 200):
             "notifications": {"desktop": config.DESKTOP_NOTIFICATIONS,
                               "telegram": bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID)},
             "daily": {"lists": config.DAILY_SCAN_LISTS, "horizon": config.DAILY_HORIZON},
-            "news_stats": news_log.status()}
+            "news_stats": news_log.status(), "llm": llm_provider.status(),
+            "telegram_commands": {"enabled": telegram_bot.enabled(), "switch": config.TELEGRAM_COMMANDS,
+                                  "running": telegram_bot.running()}}
 
 
 _daily_job = {"running": False}
@@ -234,6 +243,115 @@ def daily_status():
 @app.post("/api/alerts/test")
 def test_alert():
     return alerts.test()
+
+
+# ---------------------------------------------------------------- momentum ranking
+@app.get("/api/rank/latest")
+def rank_latest(list: str = config.RANK_LIST):
+    return engine.clean({"result": ranking.latest(list), "record": ranking.record()})
+
+
+@app.post("/api/rank")
+def rank_start(list: str = config.RANK_LIST):
+    try:
+        return {"job": ranking.start(list)}
+    except KeyError as e:
+        raise HTTPException(400, f"unknown list {e}")
+
+
+@app.get("/api/rank/{job_id}")
+def rank_status(job_id: str):
+    job = ranking.get(job_id)
+    if not job:
+        raise HTTPException(404, "unknown ranking job")
+    return engine.clean(job)
+
+
+# ---------------------------------------------------------------- paper trading
+@app.get("/api/paper")
+def paper_summary():
+    return engine.clean(paper.summary())
+
+
+_paper_job = {"running": False, "error": None}
+
+
+@app.post("/api/paper/update")
+def paper_update():
+    """Update both accounts from the latest saved scan and ranking (the daily job does this too)."""
+    if _paper_job["running"]:
+        return {"started": False, "reason": "already running"}
+
+    _paper_job.update(running=True, error=None)
+
+    def work():
+        try:
+            daily.paper_step()
+        except Exception as e:
+            _paper_job["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            _paper_job["running"] = False
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"started": True}
+
+
+@app.get("/api/paper/status")
+def paper_status():
+    return dict(_paper_job)
+
+
+@app.post("/api/paper/reset")
+def paper_reset(account: Optional[str] = None):
+    if account not in (None, "signals", "momentum"):
+        raise HTTPException(400, "account must be signals or momentum")
+    paper.reset(account)
+    return engine.clean(paper.summary())
+
+
+# ---------------------------------------------------------------- Angel One stop-loss orders (GTT)
+class StopPreview(BaseModel):
+    symbol: str
+    trigger: float
+    limit: Optional[float] = None
+    qty: Optional[float] = None
+
+
+class StopPlace(BaseModel):
+    preview_id: str
+    confirm: bool = False
+
+
+@app.get("/api/orders")
+def orders_list():
+    try:
+        return {"status": angel_orders.status(), "rules": angel_orders.rules()}
+    except Exception as e:
+        return {"status": angel_orders.status(), "rules": [], "error": str(e)}
+
+
+@app.post("/api/orders/stoploss/preview")
+def orders_preview(req: StopPreview):
+    try:
+        return angel_orders.preview(req.symbol, req.trigger, req.limit, req.qty)
+    except (angel_orders.OrderError, angel_one.AngelError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/orders/stoploss")
+def orders_place(req: StopPlace):
+    try:
+        return angel_orders.place(req.preview_id, req.confirm)
+    except (angel_orders.OrderError, angel_one.AngelError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/orders/{rule_id}")
+def orders_cancel(rule_id: str, symbol: str):
+    try:
+        return angel_orders.cancel(rule_id, symbol)
+    except (angel_orders.OrderError, angel_one.AngelError) as e:
+        raise HTTPException(400, str(e))
 
 
 if os.path.isdir(FRONTEND_DIR):

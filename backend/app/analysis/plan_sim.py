@@ -15,7 +15,7 @@ Rules, long side only:
 R per trade is the unit that matters with risk-based position sizing (each
 trade risks the same share of capital), so parameters are compared on R per year.
 """
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,34 @@ import pandas as pd
 STOP_GRID = (1.0, 1.5, 2.0, 2.5, 3.0)
 TARGET_GRID = (1.5, 2.0, 3.0, None)
 TRAIL_MULT = 3.0
+
+
+def walk(o: List[float], h: List[float], lo: List[float], c: List[float], atr: List[float], e: int,
+         entry: float, stop0: float, target: Optional[float], max_hold: int,
+         trail_mult: float = TRAIL_MULT) -> Tuple[int, float, str, float]:
+    """Follow one long trade entered at the open of bar `e`. Returns (exit index, exit price,
+    reason, current stop). Reason is stop / trail / target / time, or "open" when the data
+    ends before an exit. Shared by the backtest and the paper-trading account."""
+    n = len(c)
+    stop = stop0
+    hh = entry
+    last = min(e + max_hold, n) - 1
+    for i in range(e, last + 1):
+        if i > e and o[i] <= stop:
+            return i, o[i], ("stop" if stop <= stop0 else "trail"), stop
+        if lo[i] <= stop:
+            return i, stop, ("stop" if stop <= stop0 else "trail"), stop
+        if target is not None:
+            if i > e and o[i] >= target:
+                return i, o[i], "target", stop
+            if h[i] >= target:
+                return i, target, "target", stop
+        hh = max(hh, h[i])
+        if atr[i] == atr[i]:
+            stop = max(stop, hh - trail_mult * atr[i])
+    if last == n - 1 and last - e + 1 < max_hold:
+        return last, c[last], "open", stop
+    return last, c[last], "time", stop
 
 
 def simulate(ind: pd.DataFrame, points: pd.Series, buy_thr: float, stop_mult: float,
@@ -49,31 +77,9 @@ def simulate(ind: pd.DataFrame, points: pd.Series, buy_thr: float, stop_mult: fl
         if not (entry > 0 and risk > 0) or entry != entry or risk != risk:
             t += 1
             continue
-        stop0 = stop = entry - risk
+        stop0 = entry - risk
         target = entry + target_r * risk if target_r else None
-        hh = entry
-        last = min(e + max_hold, n) - 1
-        exit_i, exit_px, reason = last, c[last], "time"
-        for i in range(e, last + 1):
-            if i > e and o[i] <= stop:
-                exit_i, exit_px, reason = i, o[i], "stop" if stop <= stop0 else "trail"
-                break
-            if lo[i] <= stop:
-                exit_i, exit_px, reason = i, stop, "stop" if stop <= stop0 else "trail"
-                break
-            if target is not None:
-                if i > e and o[i] >= target:
-                    exit_i, exit_px, reason = i, o[i], "target"
-                    break
-                if h[i] >= target:
-                    exit_i, exit_px, reason = i, target, "target"
-                    break
-            hh = max(hh, h[i])
-            if atr[i] == atr[i]:
-                stop = max(stop, hh - trail_mult * atr[i])
-        else:
-            if last == n - 1 and last - e + 1 < max_hold:
-                reason = "open"
+        exit_i, exit_px, reason, _ = walk(o, h, lo, c, atr, e, entry, stop0, target, max_hold, trail_mult)
         cost_r = cost * (entry + exit_px) / risk
         trades.append({"signal_idx": t, "entry_idx": e, "exit_idx": exit_i, "entry": entry, "exit": exit_px,
                        "stop": stop0, "target": target, "risk": risk, "reason": reason,

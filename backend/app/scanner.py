@@ -35,6 +35,12 @@ def row_from(r: Dict[str, Any]) -> Dict[str, Any]:
         "delivery_pct": (r.get("delivery") or {}).get("last_pct"),
         "news": (r.get("news") or {}).get("label") if (r.get("news") or {}).get("available") else None,
         "source": (r.get("data_source") or {}).get("provider"),
+        "atr": pr.get("atr"),
+        "rules": {k: (p.get("rules") or {}).get(k) for k in ("stop_mult", "target_r", "max_hold", "trail_mult")},
+        "fund_quality": (r.get("fundamentals") or {}).get("quality"),
+        "fund_flags": [x["text"] for x in (r.get("fundamentals") or {}).get("flags", []) if x["level"] == "red"],
+        "insider": (r.get("insider") or {}).get("label"),
+        "insider_net": (r.get("insider") or {}).get("net_value"),
     }
 
 
