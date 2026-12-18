@@ -312,8 +312,10 @@ export async function renderAlerts(el) {
         Schedule it with <code>schedule_daily.ps1</code> in the project folder (see README).</p>
       <p class="small muted">Telegram commands: ${tg.enabled ? (tg.running ? "listening. Send <code>/help</code> to your bot." : "switched on; starts with the server.")
         : !b.notifications.telegram ? "need TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env." : "switched off (TELEGRAM_COMMANDS=0)."}
-        News reader: ${llm.provider === "llm" ? `Claude (${F.esc(llm.model)}, effort ${F.esc(llm.effort)})${llm.credentials ? `, ${llm.cached_scores} headlines scored so far` : ", but no API key found, so official filings are used"}`
-          : `official filings and headlines (set NEWS_PROVIDER=llm and ANTHROPIC_API_KEY to let Claude read them)`}.</p>
+        News reader: ${llm.provider === "llm" ? `${F.esc(llm.label)} (${F.esc(llm.model)})${!llm.credentials
+          ? `, but no API key is set, so keyword scoring is used. Add <code>${F.esc(llm.key_name)}</code> to .env`
+          : `, ${llm.cached_scores} headlines scored so far${llm.rate_limited_for ? `; rate limit reached, keyword scoring for the next ${Math.ceil(llm.rate_limited_for / 60)} min` : ""}`}`
+          : "keyword scoring of filings and headlines (set NEWS_PROVIDER=llm to let an LLM read them)"}.</p>
       <p class="small" id="al-msg" aria-live="polite"></p>
     </article>
     <article class="card">

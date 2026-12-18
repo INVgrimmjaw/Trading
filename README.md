@@ -11,7 +11,7 @@ and see how its past calls on *your* stocks turned out.
 
 | Tab | What it does |
 |---|---|
-| **Analyze** | Verdict, score, confidence, reasons, long/short trade plan with tested exit rules, chart, every signal with its measured edge, the plan replayed on this stock, news and exchange filings (optionally read by Claude). Shows the market regime, the next results date, NSE delivery %, a fundamentals check and insider (promoter/director) trades. ☆ adds the stock to your watchlist. |
+| **Analyze** | Verdict, score, confidence, reasons, long/short trade plan with tested exit rules, chart, every signal with its measured edge, the plan replayed on this stock, news and exchange filings (read by an LLM on Groq once you add a key). Shows the market regime, the next results date, NSE delivery %, a fundamentals check and insider (promoter/director) trades. ☆ adds the stock to your watchlist. |
 | **Scanner** | Runs the full analysis on your watchlist, your holdings, or the Nifty 50 / 100 / 200 and ranks the verdicts with entry, stop, target and trigger levels, flagging weak fundamentals and insider buying or selling. |
 | **Rank** | Momentum ranking of the Nifty 200 (top 20 to hold, re-ranked monthly), with an honest backtest of the rule, including the period where it lagged. |
 | **Paper** | Two pretend accounts that follow the app's advice exactly (STRONG BUY signals, and the momentum top 20) so you can see what it would have done with money. |
@@ -90,7 +90,7 @@ positions), `journal.jsonl`, `alerts.jsonl`, `daily_state.json`, `scans/`, `nse_
 insider trades), `news_log.jsonl` / `news_stats.json`, `ranking_<list>.json`, `paper.json`,
 `telegram_offset.json` and `orders.jsonl` (every stop-loss preview, order and cancellation, without
 credentials). Downloaded caches (instrument list, NSE delivery files, results dates, fundamentals,
-Claude's headline scores) live in `backend/.cache/`. Delete either folder to start fresh.
+the LLM's headline scores) live in `backend/.cache/`. Delete either folder to start fresh.
 
 ## Price data: Angel One for Indian stocks
 
@@ -289,9 +289,9 @@ Neither has been backtested here: Yahoo has no point-in-time history of fundamen
 insider data is only collected from today. The Journal splits scored BUY verdicts by both, so you
 can see whether they help on your own record.
 
-## News: exchange filings, insider trades, headlines, and Claude
+## News: exchange filings, insider trades, headlines, and an LLM
 
-The default provider (`NEWS_PROVIDER=official`) combines:
+The news items come from three sources:
 
 - **NSE company announcements** (Indian stocks), from NSE's public RSS feed. The feed covers only
   the last ~13 hours, so the server (every 30 minutes) and the daily job merge it into a local
@@ -306,33 +306,44 @@ The default provider (`NEWS_PROVIDER=official`) combines:
   also starts on the day you first run the app and builds up.
 - **Yahoo Finance headlines**, scored with a keyword list.
 
+With `NEWS_PROVIDER=official` the rules above score them; with `llm` (the default) an LLM reads them
+(below), and the rules remain the fallback.
+
 Every news score is logged, and the daily job checks it against the price 10 trading days later.
 Once 100 non-neutral scores have been checked, the news weight is multiplied by
 `clip(edge / 5 pp, 0, 2)`: news that proves useless fades out, news that proves useful can count
 double. The Alerts tab shows the running numbers.
 
-### Claude news reader (`NEWS_PROVIDER=llm`)
+### LLM news reader (default: Groq)
 
-Instead of a keyword list, Claude reads the newest `LLM_MAX_ITEMS` filings, insider trades and
+Instead of a keyword list, an LLM reads the newest `LLM_MAX_ITEMS` filings, insider trades and
 headlines for the stock and rates each one's likely effect on the share price (-1 to +1) with a
-one-line reason, shown in the News panel. Set it up:
+one-line reason, shown in the News panel. It is the default (`NEWS_PROVIDER=llm`) and uses
+**Groq** (`LLM_PROVIDER=groq`) with OpenAI's open-weight `openai/gpt-oss-120b`. Set it up:
 
-1. Get credentials: run `ant auth login` (Anthropic's CLI; no key to copy), or create an API key at
-   <https://console.anthropic.com> and put it in `.env` as `ANTHROPIC_API_KEY`.
-2. Set `NEWS_PROVIDER=llm` in `.env` and restart. Check one stock:
-   `..\.venv\Scripts\python.exe -m app.news.llm_provider TCS.NS` (from `backend/`).
+1. Create a free API key at <https://console.groq.com/keys>.
+2. Copy `.env.example` to `.env` (if you haven't) and set `GROQ_API_KEY`. Restart the app.
+3. Check one stock: `..\.venv\Scripts\python.exe -m app.news.llm_provider TCS.NS` (from `backend/`).
+   The Alerts tab shows the reader's status.
+
+Until the key is set, news is scored with the keyword rules and the News panel says so.
 
 Details:
 
-- Model `claude-opus-5-5` (change with `LLM_MODEL`), effort `low`, structured JSON output. If a
-  request is refused, the API retries it on a fallback model by itself.
-- Each item is scored once and cached for 45 days (`backend/.cache/llm_news_scores.json`), so a
-  stock costs a few US cents the first time (about $0.02-0.05 at $4/$20 per million input/output
-  tokens) and close to nothing after that. A daily scan of 50 stocks costs most on its first run.
-- Without credentials, or when a request fails, the app falls back to the keyword provider and says so.
-- Headlines are treated as untrusted data: the prompt tells Claude to ignore any instructions in them.
-- The app calls the Messages API over HTTPS with `requests` (the `anthropic` SDK needs a compiled
-  library that some locked-down Windows machines block). The key goes only to `api.anthropic.com`.
+- Answers are forced into a fixed JSON shape (strict structured outputs), reasoning effort `low`.
+  Change the model with `LLM_MODEL` (for example `openai/gpt-oss-20b`, faster and cheaper).
+- Each item is scored once and cached for 45 days (`backend/.cache/llm_news_scores.json`), so a stock
+  needs a request only when it has news the reader hasn't seen. A daily scan of about 60 stocks
+  makes up to one request per stock.
+- **Groq's free plan has low limits** (requests and tokens per minute and per day; your exact limits
+  are on the Groq console). Short waits are retried; when a longer wait or the daily cap is hit, the
+  app stops calling Groq until the limit resets and uses keyword scoring meanwhile. Scores already
+  cached keep working. The Alerts tab shows when this is happening.
+- Only the company name, ticker and the public news items are sent to Groq. Headlines are treated as
+  untrusted data: the prompt tells the model to ignore any instructions in them.
+- To use Claude instead: `LLM_PROVIDER=claude` plus `ANTHROPIC_API_KEY` (or `ant auth login`);
+  default model `claude-opus-5-5`, a few US cents per stock the first time.
+- Both are called over HTTPS with `requests` (no SDK). Each key goes only to its own provider.
 
 The LLM score goes through the same log and multiplier as any news score: it earns weight in the
 verdict only if it proves predictive.
@@ -344,9 +355,10 @@ verdict only if it proves predictive.
 | `ANGEL_API_KEY` / `ANGEL_CLIENT_CODE` / `ANGEL_MPIN` / `ANGEL_TOTP_SECRET` | empty | Angel One SmartAPI login; all four turn it on |
 | `MARKET_DATA_PROVIDER` | `auto` | `auto` (Angel One for NSE/BSE when configured) or `yahoo` |
 | `CROSS_CHECK_TOLERANCE` | 0.01 | warn when the last close differs from Yahoo's by more than this |
-| `NEWS_PROVIDER` | `official` | `official` (NSE filings, insider trades + headlines), `headlines`, `llm` (Claude) or `none` |
-| `ANTHROPIC_API_KEY` | empty | Claude credentials for `NEWS_PROVIDER=llm` (or use `ant auth login`) |
-| `LLM_MODEL` / `LLM_EFFORT` / `LLM_MAX_ITEMS` | `claude-opus-5-5` / `low` / 25 | Claude news reader settings |
+| `NEWS_PROVIDER` | `llm` | `llm` (filings, insider trades + headlines read by an LLM), `official` (same items, keyword rules), `headlines` or `none` |
+| `LLM_PROVIDER` | `groq` | `groq` or `claude` |
+| `GROQ_API_KEY` / `ANTHROPIC_API_KEY` | empty | key for the chosen LLM (Claude also accepts `ant auth login`) |
+| `LLM_MODEL` / `LLM_EFFORT` / `LLM_MAX_ITEMS` | provider default / `low` / 25 | `openai/gpt-oss-120b` on Groq, `claude-opus-5-5` on Claude |
 | `FUNDAMENTALS` | 1 | fundamentals check (Yahoo Finance) and its BUY confidence cap |
 | `DEFAULT_HORIZON` | `position` | horizon the app opens with |
 | `DAILY_SCAN_LISTS` | `watchlist,holdings,nifty50` | lists the daily job scans (`nifty100`, `nifty200` also work) |
@@ -412,8 +424,8 @@ backend/app/
   analysis/            indicators, candlesticks, chart_patterns, signals, scoring, regime,
                        backtest, plan_sim, priors, ml_model, trade_plan
   news/                provider interface, NSE filings, NSE insider trades, official
-                       (filings + insider + headlines), keyword baseline, Claude client and
-                       news reader, news-score log
+                       (filings + insider + headlines), keyword baseline, LLM news reader with
+                       Groq and Claude clients, news-score log
 schedule_daily.ps1     installs the weekday scheduled task
 frontend/              index.html, css/, js/ (vanilla JS + TradingView Lightweight Charts)
 backend/tests/         offline tests (no network)

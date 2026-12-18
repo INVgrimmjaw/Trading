@@ -19,6 +19,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import requests
 
+from .llm_errors import LLMError, LLMNotConfigured   # noqa: F401  (re-exported for callers)
+
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2026-10-21"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -26,14 +28,6 @@ RETRY_STATUS = {429, 500, 502, 503, 504, 529}
 MAX_RETRIES = 2
 TIMEOUT = 120
 _ant_token: Dict[str, Any] = {"value": None, "at": 0.0}
-
-
-class LLMError(Exception):
-    pass
-
-
-class LLMNotConfigured(LLMError):
-    pass
 
 
 def _ant_access_token() -> Optional[str]:

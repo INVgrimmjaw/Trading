@@ -1,5 +1,6 @@
 """Offline tests for the second feature set: insider trades, fundamentals, momentum
-ranking, paper trading, Telegram commands, the Claude news reader and Angel One
+ranking, paper trading, Telegram commands, the LLM news reader (Groq and Claude
+clients) and Angel One
 stop-loss orders. Nothing here touches the network or places an order."""
 import json
 import time
@@ -11,7 +12,7 @@ import requests
 
 from app import config, paper, ranking, telegram_bot, userdata
 from app.data import angel_one, angel_orders, fundamentals
-from app.news import claude_client, insider, llm_provider
+from app.news import claude_client, groq_client, insider, llm_client, llm_provider
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +28,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(insider, "refresh", lambda force=False: 0)
     monkeypatch.setattr(insider, "_state", {"fetched": 0.0, "items": None, "mtime": None})
     monkeypatch.setattr(angel_orders, "_previews", {})
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "LLM_MODEL", "")
+    monkeypatch.setattr(groq_client, "_state", {"blocked_until": 0.0})
     yield tmp_path
 
 
@@ -351,35 +355,148 @@ NEWS = [{"title": "ABC wins a large order", "publisher": "NSE filing", "kind": "
 def test_llm_news_scores_are_cached(monkeypatch):
     calls = []
 
-    def structured(model, system, user, schema, effort, max_tokens):
-        calls.append(user)
-        assert "<items>" in user and "[0]" in user
+    def structured(system, user, schema, n_items):
+        calls.append(n_items)
+        assert "<items>" in user and "[0]" in user and "untrusted" in system
         return {"items": [{"index": 0, "sentiment": 0.8, "reason": "big order"},
                           {"index": 1, "sentiment": -0.1, "reason": "noise"}]}, {}
 
-    monkeypatch.setattr(llm_provider.claude_client, "structured", structured)
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(llm_provider.llm_client, "structured", structured)
     prov = llm_provider.LLMNewsProvider()
     monkeypatch.setattr(prov, "gather", lambda s, c: list(NEWS))
     first = prov.analyze("ABC.NS", "ABC Ltd")
     second = prov.analyze("ABC.NS", "ABC Ltd")
-    assert len(calls) == 1 and llm_provider.CACHE_FILE.is_file()
+    assert calls == [2] and llm_provider.CACHE_FILE.is_file()
     assert first.available and first.score > 0.4 and first.confidence == pytest.approx(0.24)
-    assert second.score == first.score and "0 new" in second.summary
-    assert first.items[0].reason == "big order"
+    assert second.score == first.score and "0 new" in second.summary and "on Groq" in second.summary
+    assert first.items[0].reason == "big order" and first.provider == "Groq news reader"
 
 
-def test_llm_news_falls_back_without_credentials(monkeypatch):
-    def refuse(*a, **k):
-        raise claude_client.LLMNotConfigured("No Claude credentials.")
-
-    monkeypatch.setattr(llm_provider.claude_client, "structured", refuse)
+def _keyword_fallback(monkeypatch):
     from app.news import official
     monkeypatch.setattr(official.OfficialNewsProvider, "analyze",
                         lambda self, s, c: llm_provider.NewsSentiment(provider="official", available=True, summary="2 filings."))
+
+
+def test_llm_news_falls_back_without_a_key(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    _keyword_fallback(monkeypatch)
+    prov = llm_provider.LLMNewsProvider()
+    monkeypatch.setattr(prov, "gather", lambda s, c: pytest.fail("no key: nothing should be fetched twice"))
+    res = prov.analyze("ABC.NS", "ABC Ltd")
+    assert res.provider == "official" and res.summary.startswith("No Groq API key: set GROQ_API_KEY")
+
+
+def test_llm_news_falls_back_when_rate_limited(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    _keyword_fallback(monkeypatch)
+
+    def limited(*a, **k):
+        raise llm_client.LLMRateLimited("Groq rate limit reached; calls resume in 5 min")
+
+    monkeypatch.setattr(llm_provider.llm_client, "structured", limited)
     prov = llm_provider.LLMNewsProvider()
     monkeypatch.setattr(prov, "gather", lambda s, c: list(NEWS))
-    res = prov.analyze("ABC.NS", "ABC Ltd")
-    assert res.provider == "official" and res.summary.startswith("No Claude credentials.")
+    assert prov.analyze("ABC.NS", "ABC Ltd").summary.startswith("Groq rate limit reached")
+
+
+def test_llm_client_picks_provider_and_model(monkeypatch):
+    assert (llm_client.provider(), llm_client.model()) == ("groq", "openai/gpt-oss-120b")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "claude")
+    assert (llm_client.label(), llm_client.model(), llm_client.key_name()) == ("Claude", "claude-opus-5-5", "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(config, "LLM_MODEL", "custom-model")
+    assert llm_client.model() == "custom-model"
+    monkeypatch.setattr(config, "LLM_PROVIDER", "nonsense")
+    assert llm_client.provider() == "groq"
+
+
+class GroqResp(FakeResp):
+    def __init__(self, status, body, headers=None):
+        super().__init__(status, body)
+        self.headers = headers or {}
+
+
+def _groq_ok(text, finish="stop", headers=None):
+    return GroqResp(200, {"choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": finish}],
+                          "usage": {"prompt_tokens": 50, "completion_tokens": 20}}, headers)
+
+
+@pytest.fixture
+def groq(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(groq_client, "_state", {"blocked_until": 0.0})
+    sleeps, calls, replies = [], [], []
+    monkeypatch.setattr(groq_client.time, "sleep", sleeps.append)
+
+    def post(url, headers, data, timeout):
+        calls.append((url, headers, json.loads(data)))
+        return replies.pop(0)
+
+    monkeypatch.setattr(groq_client.requests, "post", post)
+    return calls, replies, sleeps
+
+
+def test_groq_request_shape(groq):
+    calls, replies, _ = groq
+    replies.append(_groq_ok('{"items": []}'))
+    parsed, usage = groq_client.structured("openai/gpt-oss-120b", "sys", "user", {"type": "object"}, max_tokens=900)
+    url, headers, body = calls[0]
+    assert parsed == {"items": []} and usage == {"input_tokens": 50, "output_tokens": 20}
+    assert url == "https://api.groq.com/openai/v1/chat/completions" and headers["Authorization"] == "Bearer test-key"
+    assert body["response_format"]["type"] == "json_schema" and body["response_format"]["json_schema"]["strict"] is True
+    assert body["reasoning_effort"] == "low" and body["include_reasoning"] is False
+    assert body["max_completion_tokens"] == 900 and [m["role"] for m in body["messages"]] == ["system", "user"]
+
+
+def test_groq_json_object_mode_for_other_models(groq):
+    calls, replies, _ = groq
+    replies.append(_groq_ok('{"items": []}'))
+    groq_client.structured("some/other-model", "sys", "user", {"type": "object", "title": "S"})
+    body = calls[0][2]
+    assert body["response_format"] == {"type": "json_object"} and '"title": "S"' in body["messages"][0]["content"]
+    assert "reasoning_effort" not in body
+    replies[:] = [GroqResp(400, {"error": {"message": "response_format json_schema is not supported by this model"}}),
+                  _groq_ok('{"ok": 1}')]
+    assert groq_client.structured("openai/gpt-oss-20b", "s", "u", {})[0] == {"ok": 1}
+    assert calls[-1][2]["response_format"] == {"type": "json_object"}
+
+
+def test_groq_rate_limits(groq):
+    calls, replies, sleeps = groq
+    replies[:] = [GroqResp(429, {"error": {"message": "TPM"}}, {"retry-after": "3"}), _groq_ok('{"a": 1}')]
+    assert groq_client.structured("openai/gpt-oss-120b", "s", "u", {})[0] == {"a": 1} and sleeps == [3.0]
+    replies[:] = [GroqResp(429, {"error": {"message": "RPD"}}, {"retry-after": "3600"})]
+    with pytest.raises(groq_client.LLMRateLimited):
+        groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
+    n = len(calls)
+    with pytest.raises(groq_client.LLMRateLimited):          # paused: no request is sent at all
+        groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
+    assert len(calls) == n and 3500 < groq_client.blocked_for() <= 3600
+
+
+def test_groq_pauses_when_daily_requests_run_out(groq):
+    calls, replies, _ = groq
+    replies.append(_groq_ok('{"a": 1}', headers={"x-ratelimit-remaining-requests": "0",
+                                                 "x-ratelimit-reset-requests": "2m59.56s"}))
+    groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
+    assert 170 < groq_client.blocked_for() <= 180
+
+
+def test_groq_errors(groq, monkeypatch):
+    _, replies, _ = groq
+    replies.append(GroqResp(401, {"error": {"message": "Invalid API Key", "code": "invalid_api_key"}}))
+    with pytest.raises(groq_client.LLMNotConfigured, match="invalid_api_key"):
+        groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
+    replies.append(_groq_ok('{"items": [', finish="length"))
+    with pytest.raises(groq_client.LLMError, match="cut off"):
+        groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
+    replies.append(_groq_ok("not json"))
+    with pytest.raises(groq_client.LLMError, match="JSON"):
+        groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
+    monkeypatch.delenv("GROQ_API_KEY")
+    with pytest.raises(groq_client.LLMNotConfigured, match="GROQ_API_KEY"):
+        groq_client.structured("openai/gpt-oss-120b", "s", "u", {})
 
 
 # ---------------------------------------------------------------- Angel One stop-loss orders

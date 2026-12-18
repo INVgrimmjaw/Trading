@@ -1,5 +1,8 @@
-"""LLM news reader: Claude rates how each filing, insider trade and headline is
-likely to move the share price (NEWS_PROVIDER=llm).
+"""LLM news reader: an LLM rates how each filing, insider trade and headline is
+likely to move the share price (NEWS_PROVIDER=llm, the default).
+
+The LLM is Groq (LLM_PROVIDER=groq, default model openai/gpt-oss-120b) or Claude
+(LLM_PROVIDER=claude); see llm_client.py.
 
   * Items: NSE filings and insider trades (Indian stocks) plus Yahoo headlines,
     newest LLM_MAX_ITEMS of them.
@@ -7,8 +10,9 @@ likely to move the share price (NEWS_PROVIDER=llm).
     daily scan only pays for headlines that are new since yesterday.
   * The model is asked about impact on the stock, not the tone of the text, and
     must answer in a fixed JSON shape (structured outputs).
-  * Without credentials, or if the API fails, it falls back to the keyword
-    scorer (the "official" provider) and says so in the News panel.
+  * Without an API key, while the provider's rate limit is reached, or if the API
+    fails, it falls back to the keyword scorer (the "official" provider) and says
+    so in the News panel.
 
 How much the result counts is still decided by measurement: every news score is
 logged and the news weight follows its measured edge (app/news/log.py).
@@ -24,7 +28,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from .. import config
-from . import claude_client, insider
+from . import insider, llm_client
 from .base import NewsItem, NewsProvider, NewsSentiment, label_for
 from .filings import as_headlines, for_stock
 from .headlines import fetch_headlines
@@ -74,7 +78,7 @@ SCHEMA = {
 
 
 def _key(symbol: str, item: Dict[str, Any]) -> str:
-    raw = f"{config.LLM_MODEL}|{symbol}|{item.get('title', '')}|{item.get('publisher', '')}"
+    raw = f"{llm_client.provider()}|{llm_client.model()}|{symbol}|{item.get('title', '')}|{item.get('publisher', '')}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -114,8 +118,7 @@ def score_items(symbol: str, company: str, items: List[Dict[str, Any]]) -> Dict[
         listing = "\n".join(_describe(n, it) for n, it in enumerate(todo))
         user = (f"Company: {company} (ticker {symbol}).\nRate each item below for this company's share price.\n\n"
                 f"<items>\n{listing}\n</items>")
-        out, usage = claude_client.structured(config.LLM_MODEL, SYSTEM, user, SCHEMA, effort=config.LLM_EFFORT,
-                                              max_tokens=min(16000, 2000 + 300 * len(todo)))
+        out, usage = llm_client.structured(SYSTEM, user, SCHEMA, len(todo))
         got = {}
         for x in out.get("items") or []:
             if isinstance(x, dict):
@@ -142,7 +145,9 @@ def score_items(symbol: str, company: str, items: List[Dict[str, Any]]) -> Dict[
 
 
 class LLMNewsProvider(NewsProvider):
-    name = "Claude news reader"
+    @property
+    def name(self) -> str:   # type: ignore[override]
+        return f"{llm_client.label()} news reader"
 
     def _fallback(self, symbol: str, company: str, why: str) -> NewsSentiment:
         from .official import OfficialNewsProvider
@@ -168,15 +173,19 @@ class LLMNewsProvider(NewsProvider):
         return raw[:max(1, config.LLM_MAX_ITEMS)]
 
     def analyze(self, symbol: str, company: str) -> NewsSentiment:
+        if not llm_client.configured():
+            return self._fallback(symbol, company, llm_client.missing_key_text())
         raw = self.gather(symbol, company)
         if not raw:
             return NewsSentiment(provider=self.name, available=False, summary="No recent filings or headlines found.")
         try:
             res = score_items(symbol, company, raw)
-        except claude_client.LLMNotConfigured as e:
+        except llm_client.LLMNotConfigured as e:
             return self._fallback(symbol, company, str(e))
-        except claude_client.LLMError as e:
-            return self._fallback(symbol, company, f"Claude news reading failed ({e}).")
+        except llm_client.LLMRateLimited as e:
+            return self._fallback(symbol, company, f"{e}.")
+        except llm_client.LLMError as e:
+            return self._fallback(symbol, company, f"{llm_client.label()} news reading failed ({e}).")
 
         now = time.time()
         items, num, den, nonzero = [], 0.0, 0.0, 0
@@ -196,19 +205,21 @@ class LLMNewsProvider(NewsProvider):
                 published=datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else None,
                 sentiment=round(val, 3), label=label_for(val), reason=sc.get("reason", "")))
         if not items:
-            return self._fallback(symbol, company, "Claude returned no scores.")
+            return self._fallback(symbol, company, f"{llm_client.label()} returned no scores.")
         score = num / den if den else 0.0
         conf = min(0.7, 0.12 * nonzero)
         lab = label_for(score)
-        summary = (f"{len(items)} items read by {config.LLM_MODEL} ({res['new']} new, {len(items) - res['new']} "
-                   f"from cache); {nonzero} judged material; overall {lab}.")
+        summary = (f"{len(items)} items read by {llm_client.model()} on {llm_client.label()} ({res['new']} new, "
+                   f"{len(items) - res['new']} from cache); {nonzero} judged material; overall {lab}.")
         return NewsSentiment(provider=self.name, available=True, score=round(score, 3), label=lab,
                              confidence=conf, summary=summary, items=items)
 
 
 def status() -> Dict[str, Any]:
-    return {"provider": config.NEWS_PROVIDER, "model": config.LLM_MODEL, "effort": config.LLM_EFFORT,
-            "credentials": claude_client.configured(), "cached_scores": len(_load())}
+    return {"provider": config.NEWS_PROVIDER, "llm": llm_client.provider(), "label": llm_client.label(),
+            "model": llm_client.model(), "effort": config.LLM_EFFORT, "key_name": llm_client.key_name(),
+            "credentials": llm_client.configured(), "rate_limited_for": round(llm_client.rate_limited_for()),
+            "cached_scores": len(_load())}
 
 
 if __name__ == "__main__":

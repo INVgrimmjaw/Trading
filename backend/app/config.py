@@ -80,15 +80,17 @@ TECH_WEIGHT = float(os.getenv("TECH_WEIGHT", "0.60"))
 ML_WEIGHT = float(os.getenv("ML_WEIGHT", "0.25"))
 NEWS_WEIGHT = float(os.getenv("NEWS_WEIGHT", "0.15"))
 
-# News provider: "official" (NSE company announcements + Yahoo headlines, keyword
-# scored), "headlines" (Yahoo headlines only), "llm" (your LLM, see
-# app/news/llm_provider.py) or "none".
-NEWS_PROVIDER = os.getenv("NEWS_PROVIDER", "official")
+# News provider: "llm" (NSE filings, insider trades and Yahoo headlines read by an LLM;
+# keyword scoring until an API key is set), "official" (the same items, keyword scored),
+# "headlines" (Yahoo headlines only) or "none".
+NEWS_PROVIDER = os.getenv("NEWS_PROVIDER", "llm")
 
-# LLM news reader (NEWS_PROVIDER=llm): Claude via the Anthropic Messages API.
-# Credentials: ANTHROPIC_API_KEY, or ANTHROPIC_AUTH_TOKEN, or an `ant auth login` profile.
-LLM_MODEL = os.getenv("LLM_MODEL", "claude-opus-5-5").strip()
-LLM_EFFORT = os.getenv("LLM_EFFORT", "low").strip()        # low | medium | high | xhigh | max
+# LLM news reader: "groq" (GROQ_API_KEY, free at console.groq.com/keys) or "claude"
+# (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or an `ant auth login` profile).
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq").strip().lower()
+# Empty = the provider's default: openai/gpt-oss-120b on Groq, claude-opus-5-5 on Claude.
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
+LLM_EFFORT = os.getenv("LLM_EFFORT", "low").strip()        # reasoning effort: low | medium | high
 LLM_MAX_ITEMS = int(os.getenv("LLM_MAX_ITEMS", "25"))      # newest items sent per stock
 
 # Fundamentals check (Yahoo Finance): warns on BUY verdicts for weak companies.
